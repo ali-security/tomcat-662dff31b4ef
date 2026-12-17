@@ -18,7 +18,9 @@ package org.apache.catalina.core;
 
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 
@@ -31,10 +33,14 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import org.apache.catalina.Context;
+import org.apache.catalina.Wrapper;
+import org.apache.catalina.authenticator.BasicAuthenticator;
+import org.apache.catalina.startup.TesterMapRealm;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.startup.TomcatBaseTest;
 import org.apache.tomcat.util.ExceptionUtils;
 import org.apache.tomcat.util.buf.ByteChunk;
+import org.apache.tomcat.util.descriptor.web.LoginConfig;
 
 public class TestApplicationHttpRequest extends TomcatBaseTest {
 
@@ -352,6 +358,96 @@ public class TestApplicationHttpRequest extends TomcatBaseTest {
             } else {
                 pw.print("OK");
             }
+        }
+    }
+
+
+    @Test
+    public void testSecurityRoleRefForward() throws Exception {
+        doTestSecurityRoleRef(true);
+    }
+
+
+    @Test
+    public void testSecurityRoleRefInclude() throws Exception {
+        doTestSecurityRoleRef(false);
+    }
+
+
+    private void doTestSecurityRoleRef(boolean forward) throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = getProgrammaticRootContext();
+
+        Wrapper source = Tomcat.addServlet(ctx, "source", new RoleRefSourceServlet(forward));
+        source.addSecurityReference("sourceAlias", "granted");
+        ctx.addServletMappingDecoded("/source", "source");
+
+        Wrapper target = Tomcat.addServlet(ctx, "target", new RoleRefTargetServlet());
+        target.addSecurityReference("targetAlias", "granted");
+        ctx.addServletMappingDecoded("/target", "target");
+
+        ctx.setLoginConfig(new LoginConfig("BASIC", null, null, null));
+        ctx.getPipeline().addValve(new BasicAuthenticator());
+        ctx.setPreemptiveAuthentication(true);
+
+        TesterMapRealm realm = new TesterMapRealm();
+        realm.addUser("testUser", "testPwd");
+        realm.addUserRole("testUser", "granted");
+        ctx.setRealm(realm);
+
+        tomcat.start();
+
+        ByteChunk bc = new ByteChunk();
+        Map<String, List<String>> reqHeaders = new HashMap<>();
+        List<String> authHeaders = new ArrayList<>();
+        // testUser, testPwd
+        authHeaders.add("Basic dGVzdFVzZXI6dGVzdFB3ZA==");
+        reqHeaders.put("Authorization", authHeaders);
+
+        int rc = getUrl("http://localhost:" + getPort() + "/source", bc, reqHeaders, null);
+
+        Assert.assertEquals(HttpServletResponse.SC_OK, rc);
+        Assert.assertEquals("target=true,source=false", bc.toString());
+    }
+
+
+    private static class RoleRefSourceServlet extends HttpServlet {
+
+        private static final long serialVersionUID = 1L;
+
+        private final boolean forward;
+
+        RoleRefSourceServlet(boolean forward) {
+            this.forward = forward;
+        }
+
+        @Override
+        protected void doGet(HttpServletRequest req, HttpServletResponse resp)
+                throws ServletException, IOException {
+            resp.setContentType("text/plain");
+            resp.setCharacterEncoding("UTF-8");
+            if (forward) {
+                req.getRequestDispatcher("/target").forward(req, resp);
+            } else {
+                req.getRequestDispatcher("/target").include(req, resp);
+            }
+        }
+    }
+
+
+    private static class RoleRefTargetServlet extends HttpServlet {
+
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected void doGet(HttpServletRequest req, HttpServletResponse resp)
+                throws ServletException, IOException {
+            resp.setContentType("text/plain");
+            resp.setCharacterEncoding("UTF-8");
+            resp.getWriter().print("target=" + req.isUserInRole("targetAlias") + ",source=" +
+                    req.isUserInRole("sourceAlias"));
         }
     }
 }
